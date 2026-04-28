@@ -1,0 +1,54 @@
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda-b8943
+#
+# To update the base image:
+#   1. Check https://github.com/orgs/ggml-org/packages/container/package/llama.cpp
+#      for the latest server-cuda-b{N} tag
+#   2. Pull and verify locally before updating this line
+#   3. For maximum reproducibility use digest pinning:
+#      FROM ghcr.io/ggml-org/llama.cpp:server-cuda-b8943@sha256:<digest>
+#
+# Current base: CUDA 12.8.1, verified on g4dn/Tesla T4 and g5/A10G
+
+
+# Setup adapter, to get models into the container
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 \
+        python3-pip \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY runtime/requirements.txt /tmp/requirements.txt
+RUN pip3 install --no-cache-dir -r /tmp/requirements.txt
+
+COPY runtime/adapter/ /opt/adapter/
+RUN chmod +x /opt/adapter/entrypoint.sh
+
+# ── llama-server configuration ────────────────────────────────────────────────
+# Bind to loopback only — the FastAPI adapter on :8080 is the external face.
+# llama-server on :8081 is container-internal only.
+ENV LLAMA_ARG_HOST=127.0.0.1
+ENV LLAMA_ARG_PORT=8081
+ENV LLAMA_ARG_N_GPU_LAYERS=999
+ENV LLAMA_ARG_CONT_BATCHING=1
+ENV LLAMA_ARG_FLASH_ATTN=1
+ENV LLAMA_ARG_CTX_SIZE=8192
+# Number of parallel sequences llama-server will accept.
+# The httpx connection pool in app.py is sized relative to this value.
+ENV LLAMA_ARG_PARALLEL=4
+
+# ── adapter configuration ─────────────────────────────────────────────────────
+ENV ADAPTER_PORT=8080
+ENV ANACONDA_MODEL_DIR=/tmp/anaconda_models
+
+# Optional — uncomment or set at deploy time:
+# ENV INFERENCE_TIMEOUT_SECONDS=300
+# ENV LOG_REQUEST_BODY=0
+# ENV HEALTH_TIMEOUT_SECONDS=600
+
+# ── required at deploy time (no defaults — must be supplied) ──────────────────
+# ANACONDA_MODEL_ID        e.g. "Qwen2.5-7B-Instruct/Q4_K_M"
+# ANACONDA_AUTH_API_KEY    Anaconda API key
+# ANACONDA_AUTH_DOMAIN     defaults to anaconda.com in download_model.py
+
+EXPOSE 8080
+ENTRYPOINT ["/opt/adapter/entrypoint.sh"]
