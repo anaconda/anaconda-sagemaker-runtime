@@ -18,22 +18,35 @@ model is pulled from the catalog at endpoint startup using your Anaconda API key
 
 ## What It Does
 
-- Accepts `ANACONDA_MODEL_ID` and `ANACONDA_API_KEY` as environment variables
-- Downloads the specified GGUF from the Anaconda AI Catalog on startup
 - Serves `/ping` and `/invocations` as required by SageMaker
 - Routes `/invocations` to `/v1/chat/completions` or `/v1/completions` based
   on the request body shape
 - Supports streaming (`"stream": true`) via SSE pass-through
-- Returns `503` from `/ping` while the model is downloading, then `200` once
+- Returns `503` from `/ping` while the model is loading, then `200` once
   llama-server is healthy — compatible with SageMaker's startup health check
+
+### Model Loading Modes
+
+The container supports two ways to get the GGUF model onto the instance:
+
+**Mode A — S3 preload (recommended):** The model is pre-staged to S3 and
+SageMaker downloads it to `/opt/ml/model/` via `ModelDataSource` *before* the
+container starts. The entrypoint detects the file and skips any download.
+This is the fastest cold-start path (~20-30 seconds for model load only).
+
+**Mode B — Catalog download (fallback):** Set `ANACONDA_MODEL_ID` and
+`ANACONDA_AUTH_API_KEY` as environment variables. The container downloads the
+GGUF from the Anaconda AI Catalog at startup. Requires
+`ContainerStartupHealthCheckTimeoutInSeconds=3600` to allow time for large
+model downloads.
 
 ## Architecture
 
 ```
 Container startup
     ├── FastAPI adapter starts on :8080 → /ping returns 503
-    ├── Model downloads from Anaconda AI Catalog
-    ├── llama-server starts once download is complete
+    ├── Model resolved (preloaded from /opt/ml/model/ or downloaded from catalog)
+    ├── llama-server starts once model is on disk
     └── /ping returns 200 → SageMaker marks endpoint InService
 
 Runtime
@@ -90,7 +103,7 @@ docker build \
 docker run --rm --gpus all \
   -p 8080:8080 \
   -e ANACONDA_MODEL_ID="Qwen2.5-7B-Instruct/Q4_K_M" \
-  -e ANACONDA_API_KEY="ana_xxxxxxxxxxxx" \
+  -e ANACONDA_AUTH_API_KEY="ana_xxxxxxxxxxxx" \
   anaconda-sagemaker-runtime:latest
 ```
 
@@ -145,7 +158,55 @@ docker push \
 
 ### 5. Deploy to SageMaker
 
-Replace values as appropriate for your account and region.
+There are two deployment modes. Choose the one that fits your workflow.
+
+#### Mode A — S3 preload (recommended)
+
+Pre-stage the GGUF to S3, then point SageMaker's `ModelDataSource` at it.
+SageMaker downloads the model to `/opt/ml/model/` before the container starts.
+No API key needed in the container environment.
+
+```bash
+IMAGE_URI=${AWS_ACCOUNT}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}:latest
+ROLE_ARN=arn:aws:iam::${AWS_ACCOUNT}:role/SageMakerExecution
+MODEL_NAME=qwen2-5-7b-q4
+ENDPOINT_NAME=qwen2-5-7b-q4-endpoint
+MODEL_S3_URI=s3://my-bucket/anaconda-models/Qwen2.5-7B-Instruct/Q4_K_M/model.gguf
+
+aws sagemaker create-model \
+  --model-name ${MODEL_NAME} \
+  --execution-role-arn ${ROLE_ARN} \
+  --primary-container '{
+    "Image": "'"${IMAGE_URI}"'",
+    "ModelDataSource": {
+      "S3DataSource": {
+        "S3Uri": "'"${MODEL_S3_URI}"'",
+        "S3DataType": "S3Object",
+        "CompressionType": "None"
+      }
+    }
+  }'
+
+aws sagemaker create-endpoint-config \
+  --endpoint-config-name ${MODEL_NAME}-config \
+  --production-variants '[{
+    "VariantName":                                 "primary",
+    "ModelName":                                   "'"${MODEL_NAME}"'",
+    "InstanceType":                                "ml.g5.2xlarge",
+    "InitialInstanceCount":                        1,
+    "ModelDataDownloadTimeoutInSeconds":            1200,
+    "ContainerStartupHealthCheckTimeoutInSeconds":  600
+  }]'
+
+aws sagemaker create-endpoint \
+  --endpoint-name ${ENDPOINT_NAME} \
+  --endpoint-config-name ${MODEL_NAME}-config
+```
+
+#### Mode B — Catalog download
+
+The container downloads the model from the Anaconda AI Catalog at startup.
+Simpler setup but slower cold start.
 
 **Important:** `ContainerStartupHealthCheckTimeoutInSeconds` must be set high
 enough for the model to download before SageMaker's health check times out.
@@ -157,7 +218,6 @@ ROLE_ARN=arn:aws:iam::${AWS_ACCOUNT}:role/SageMakerExecution
 MODEL_NAME=qwen2-5-7b-q4
 ENDPOINT_NAME=qwen2-5-7b-q4-endpoint
 
-# Create the model definition
 aws sagemaker create-model \
   --model-name ${MODEL_NAME} \
   --execution-role-arn ${ROLE_ARN} \
@@ -165,11 +225,10 @@ aws sagemaker create-model \
     "Image": "'"${IMAGE_URI}"'",
     "Environment": {
       "ANACONDA_MODEL_ID": "Qwen2.5-7B-Instruct/Q4_K_M",
-      "ANACONDA_API_KEY":  "ana_xxxxxxxxxxxx"
+      "ANACONDA_AUTH_API_KEY":  "ana_xxxxxxxxxxxx"
     }
   }'
 
-# Create an endpoint config
 aws sagemaker create-endpoint-config \
   --endpoint-config-name ${MODEL_NAME}-config \
   --production-variants '[{
@@ -180,7 +239,6 @@ aws sagemaker create-endpoint-config \
     "ContainerStartupHealthCheckTimeoutInSeconds": 3600
   }]'
 
-# Deploy
 aws sagemaker create-endpoint \
   --endpoint-name ${ENDPOINT_NAME} \
   --endpoint-config-name ${MODEL_NAME}-config
@@ -223,12 +281,14 @@ response = runtime.invoke_endpoint(
 
 ## Environment Variables
 
-### Required
+### Required for Mode B (catalog download)
+
+Not needed when using Mode A (S3 preload via `ModelDataSource`).
 
 | Variable | Description |
 |---|---|
 | `ANACONDA_MODEL_ID` | Model and quantization, e.g. `Qwen2.5-7B-Instruct/Q4_K_M` |
-| `ANACONDA_API_KEY` | Your Anaconda API key |
+| `ANACONDA_AUTH_API_KEY` | Your Anaconda API key |
 
 ### Optional
 

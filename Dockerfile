@@ -49,10 +49,18 @@ ENV ANACONDA_MODEL_DIR=/tmp/anaconda_models
 # ENV LOG_REQUEST_BODY=0
 # ENV HEALTH_TIMEOUT_SECONDS=600
 
-# ── required at deploy time (no defaults — must be supplied) ──────────────────
-# ANACONDA_MODEL_ID        e.g. "Qwen2.5-7B-Instruct/Q4_K_M"
-# ANACONDA_AUTH_API_KEY    Anaconda API key
-# ANACONDA_AUTH_DOMAIN     defaults to anaconda.com in download_model.py
+# ── model loading ─────────────────────────────────────────────────────────────
+# Two modes (entrypoint.sh auto-detects):
+#
+#   A. S3 preload — SageMaker downloads a GGUF via ModelDataSource to
+#      /opt/ml/model/ before the container starts.  No env vars required.
+#
+#   B. Catalog download — set ANACONDA_MODEL_ID + ANACONDA_AUTH_API_KEY.
+#      The container downloads from the Anaconda AI Catalog at startup.
+#
+# ANACONDA_MODEL_ID        e.g. "Qwen2.5-7B-Instruct/Q4_K_M"  (mode B only)
+# ANACONDA_AUTH_API_KEY    Anaconda API key                     (mode B only)
+# ANACONDA_AUTH_DOMAIN     defaults to anaconda.com             (mode B only)
 
 EXPOSE 8080
 ENTRYPOINT ["/opt/adapter/entrypoint.sh"]

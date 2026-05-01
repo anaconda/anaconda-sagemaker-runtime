@@ -1,15 +1,23 @@
 #!/bin/bash
 # entrypoint.sh — orchestrates startup sequence for Anaconda llama-server on SageMaker
 #
-# Startup order (critical for SageMaker health check behaviour):
+# Model loading supports two modes:
+#
+#   A. S3 preload (preferred) — SageMaker downloads the GGUF via ModelDataSource
+#      to /opt/ml/model/ BEFORE the container starts.  The entrypoint detects
+#      the file and skips the catalog download entirely.  Use this with
+#      AnacondaModel(stage_to_s3=True) or by setting ModelDataSource manually.
+#
+#   B. Catalog download (fallback) — the container downloads the GGUF from the
+#      Anaconda AI Catalog at startup using ANACONDA_MODEL_ID + ANACONDA_AUTH_API_KEY.
+#      Requires ContainerStartupHealthCheckTimeoutInSeconds=3600.
+#
+# Startup order:
 #   1. FastAPI adapter starts immediately → /ping returns 503
-#   2. Model downloads in background via anaconda-ai
+#   2. Resolve model path (preloaded or download from catalog)
 #   3. llama-server starts once model is on disk
 #   4. Ready flag is written once llama-server passes /health
 #   5. /ping returns 200 — SageMaker marks endpoint InService
-#
-# SageMaker requirement: set ContainerStartupHealthCheckTimeoutInSeconds=3600
-# in your EndpointConfig, as large model downloads exceed the 60s default.
 
 set -euo pipefail
 
@@ -31,26 +39,37 @@ uvicorn adapter.app:app \
     --log-level info &
 ADAPTER_PID=$!
 
-# ── 2. Download model via anaconda-ai (ai-catalyst backend) ───────────────────
-echo "[entrypoint] Downloading model: ${ANACONDA_MODEL_ID:?ANACONDA_MODEL_ID is required}"
+# ── 2. Resolve model path ─────────────────────────────────────────────────────
+# Mode A: Check for a GGUF preloaded by SageMaker's ModelDataSource into
+#         /opt/ml/model/.  This is the fast path — no download needed.
+PRELOADED_GGUF=$(find /opt/ml/model -name "*.gguf" -type f 2>/dev/null | head -1)
 
-python3 /opt/adapter/download_model.py "${GGUF_PATH_FILE}" || {
-    echo "[entrypoint] Model download failed — adapter will keep returning 503" >&2
+if [ -n "${PRELOADED_GGUF}" ]; then
+    echo "[entrypoint] Found preloaded model at: ${PRELOADED_GGUF}"
+    GGUF_PATH="${PRELOADED_GGUF}"
+else
+    # Mode B: Download from Anaconda AI Catalog.
+    echo "[entrypoint] No preloaded model found — downloading from catalog"
+    echo "[entrypoint] Downloading model: ${ANACONDA_MODEL_ID:?ANACONDA_MODEL_ID is required}"
+
+    python3 /opt/adapter/download_model.py "${GGUF_PATH_FILE}" || {
+        echo "[entrypoint] Model download failed — adapter will keep returning 503" >&2
+        rm -f "${GGUF_PATH_FILE}"
+        wait "${ADAPTER_PID}"
+        exit 1
+    }
+
+    GGUF_PATH=$(cat "${GGUF_PATH_FILE}")
     rm -f "${GGUF_PATH_FILE}"
-    wait "${ADAPTER_PID}"
-    exit 1
-}
 
-GGUF_PATH=$(cat "${GGUF_PATH_FILE}")
-rm -f "${GGUF_PATH_FILE}"
+    if [ -z "${GGUF_PATH}" ]; then
+        echo "[entrypoint] Download script produced no output" >&2
+        wait "${ADAPTER_PID}"
+        exit 1
+    fi
 
-if [ -z "${GGUF_PATH}" ]; then
-    echo "[entrypoint] Download script produced no output" >&2
-    wait "${ADAPTER_PID}"
-    exit 1
+    echo "[entrypoint] Model downloaded to: ${GGUF_PATH}"
 fi
-
-echo "[entrypoint] Model ready at: ${GGUF_PATH}"
 
 # ── 3. Start llama-server ─────────────────────────────────────────────────────
 # All configuration is via LLAMA_ARG_* env vars set in the Dockerfile.
