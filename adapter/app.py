@@ -32,6 +32,7 @@ LOG_BODY       = os.environ.get("LOG_REQUEST_BODY", "0").lower() in {
 _HOP_BY_HOP = frozenset({
     "host", "connection", "transfer-encoding",
     "te", "trailer", "upgrade", "keep-alive",
+    "content-length", "content-type",
 })
 
 
