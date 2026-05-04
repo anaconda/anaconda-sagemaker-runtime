@@ -32,7 +32,7 @@ GGUF_PATH_FILE=$(mktemp)
 # Returns 503 from /ping until READY_FLAG is written.
 # SageMaker retries /ping continuously up to ContainerStartupHealthCheckTimeoutInSeconds.
 echo "[entrypoint] Starting adapter on :${ADAPTER_PORT}"
-uvicorn adapter.app:app \
+uvicorn app:app \
     --app-dir /opt/adapter \
     --host 0.0.0.0 \
     --port "${ADAPTER_PORT}" \
