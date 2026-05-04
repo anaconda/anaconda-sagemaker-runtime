@@ -1,4 +1,4 @@
-# anaconda-runtime
+# anaconda-sagemaker-runtime
 
 A SageMaker-compatible inference container for
 [Anaconda AI Catalog](https://anaconda.com) models. Pulls a curated GGUF
@@ -149,7 +149,7 @@ aws ecr get-login-password --region ${AWS_REGION} \
     ${AWS_ACCOUNT}.dkr.ecr.${AWS_REGION}.amazonaws.com
 
 # Tag and push
-docker tag anaconda-runtime:latest \
+docker tag anaconda-sagemaker-runtime:latest \
   ${AWS_ACCOUNT}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}:latest
 
 docker push \
