@@ -5,16 +5,17 @@ A SageMaker-compatible inference container for
 model from the Anaconda AI Catalog at endpoint startup and serves it via an
 OpenAI-compatible API backed by [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
-```
+```text
 SageMaker → FastAPI adapter (:8080) → llama-server (:8081)
 ```
 
 ## Why?
 
-The Anaconda AI Catalog provides curated, policy-governed GGUF models.
+The Anaconda AI Catalog provides curated, policy-governed models.
 This container lets you deploy those models directly to SageMaker real-time
-endpoints using your own AWS account, with no pre-staged model artifacts — the
-model is pulled from the catalog at endpoint startup using your Anaconda API key.
+endpoints using your own AWS account. You may with to stage the model file onto
+S3 or allow the container to pull from the catalog at endpoint startup using
+your Anaconda API key.
 
 ## What It Does
 
@@ -27,22 +28,22 @@ model is pulled from the catalog at endpoint startup using your Anaconda API key
 
 ### Model Loading Modes
 
-The container supports two ways to get the GGUF model onto the instance:
+The container supports two ways to get the model onto the instance:
 
-**Mode A — S3 preload (recommended):** The model is pre-staged to S3 and
+**Mode A — S3 preload:** The model is pre-staged to S3 and
 SageMaker downloads it to `/opt/ml/model/` via `ModelDataSource` *before* the
 container starts. The entrypoint detects the file and skips any download.
-This is the fastest cold-start path (~20-30 seconds for model load only).
+This is the fastest cold-start path (~20-30 seconds for model load only after provisioning).
 
-**Mode B — Catalog download (fallback):** Set `ANACONDA_MODEL_ID` and
+**Mode B — Catalog download:** Set `ANACONDA_MODEL_ID` and
 `ANACONDA_AUTH_API_KEY` as environment variables. The container downloads the
-GGUF from the Anaconda AI Catalog at startup. Requires
+model from the Anaconda AI Catalog at startup. Requires
 `ContainerStartupHealthCheckTimeoutInSeconds=3600` to allow time for large
 model downloads.
 
 ## Architecture
 
-```
+```text
 Container startup
     ├── FastAPI adapter starts on :8080 → /ping returns 503
     ├── Model resolved (preloaded from /opt/ml/model/ or downloaded from catalog)
@@ -56,7 +57,7 @@ Runtime
 
 ## Repository Structure
 
-```
+```text
 runtime/
 ├── Dockerfile            # Based on ghcr.io/ggml-org/llama.cpp:server-cuda-b{N}
 ├── requirements.txt      # Python deps for the FastAPI adapter
@@ -160,18 +161,19 @@ docker push \
 
 There are two deployment modes. Choose the one that fits your workflow.
 
-#### Mode A — S3 preload (recommended)
+#### Mode A — S3 preload
 
 Pre-stage the GGUF to S3, then point SageMaker's `ModelDataSource` at it.
 SageMaker downloads the model to `/opt/ml/model/` before the container starts.
-No API key needed in the container environment.
+No API key needed in the container environment. Here the model is stored in the
+S3 prefix path with the filename `model.gguf`.
 
 ```bash
 IMAGE_URI=${AWS_ACCOUNT}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}:latest
 ROLE_ARN=arn:aws:iam::${AWS_ACCOUNT}:role/SageMakerExecution
 MODEL_NAME=qwen2-5-7b-q4
 ENDPOINT_NAME=qwen2-5-7b-q4-endpoint
-MODEL_S3_URI=s3://my-bucket/anaconda-models/Qwen2.5-7B-Instruct/Q4_K_M/model.gguf
+MODEL_S3_PREFIX=s3://my-bucket/anaconda-models/Qwen2.5-7B-Instruct/Q4_K_M/
 
 aws sagemaker create-model \
   --model-name ${MODEL_NAME} \
@@ -180,8 +182,8 @@ aws sagemaker create-model \
     "Image": "'"${IMAGE_URI}"'",
     "ModelDataSource": {
       "S3DataSource": {
-        "S3Uri": "'"${MODEL_S3_URI}"'",
-        "S3DataType": "S3Object",
+        "S3Uri": "'"${MODEL_S3_PREFIX}"'",
+        "S3DataType": "S3Prefix",
         "CompressionType": "None"
       }
     }
@@ -279,6 +281,49 @@ response = runtime.invoke_endpoint(
 )
 ```
 
+#### Using sagemaker-core (v3 SDK)
+
+If you have `sagemaker-core` installed (`pip install sagemaker-core`), you can
+use the object-oriented API:
+
+```python
+from sagemaker.core.resources import Endpoint
+import boto3, json
+
+endpoint = Endpoint.get(
+    "qwen2-5-7b-q4-endpoint",
+    session=boto3.Session(),
+    region="us-east-1",
+)
+
+# Chat completion
+response = endpoint.invoke(
+    body=json.dumps({
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user",   "content": "What is conda?"},
+        ],
+        "max_tokens": 512,
+    }),
+    content_type="application/json",
+)
+print(json.loads(response.body))
+
+# Streaming
+response = endpoint.invoke_with_response_stream(
+    body=json.dumps({
+        "messages": [{"role": "user", "content": "Explain conda in detail."}],
+        "max_tokens": 1024,
+        "stream": True,
+    }),
+    content_type="application/json",
+)
+for event in response["Body"]:
+    chunk = event.get("PayloadPart", {}).get("Bytes", b"")
+    if chunk:
+        print(chunk.decode("utf-8"), end="", flush=True)
+```
+
 ## Environment Variables
 
 ### Required for Mode B (catalog download)
@@ -294,7 +339,7 @@ Not needed when using Mode A (S3 preload via `ModelDataSource`).
 
 | Variable | Default | Description |
 |---|---|---|
-| `ANACONDA_DOMAIN` | `anaconda.com` | Anaconda API domain |
+| `ANACONDA_AUTH_DOMAIN` | `anaconda.com` | Anaconda API domain |
 | `LLAMA_ARG_CTX_SIZE` | `8192` | Context window size in tokens |
 | `LLAMA_ARG_PARALLEL` | `4` | Number of parallel inference sequences |
 | `LLAMA_ARG_N_GPU_LAYERS` | `999` | GPU layers to offload (999 = all) |
@@ -304,6 +349,12 @@ Not needed when using Mode A (S3 preload via `ModelDataSource`).
 
 > ⚠️ Enabling `LOG_REQUEST_BODY` writes all prompts to CloudWatch Logs.
 > Ensure log retention is configured appropriately for your data policy.
+
+All [llama-server arguments](https://github.com/ggml-org/llama.cpp/tree/master/tools/server#usage)
+that support environment variables can be passed as `LLAMA_ARG_*` container
+environment variables. For example: `LLAMA_ARG_BATCH=4096`,
+`LLAMA_ARG_CACHE_TYPE_K=q8_0`, `LLAMA_ARG_FLASH_ATTN=on`,
+`LLAMA_ARG_JINJA=1`.
 
 ## Supported Instance Types
 
@@ -318,9 +369,9 @@ GPU is required. Recommended instance families:
 
 ## Model Identifiers
 
-Models are identified using the format:
+For Mode B (pull models at runtime) models are identified using the format:
 
-```
+```text
 <ModelName>/<Quantization>
 ```
 
@@ -328,7 +379,7 @@ Supported quantization methods: `Q4_K_M`, `Q5_K_M`, `Q6_K`, `Q8_0`
 
 Examples:
 
-```
+```text
 Qwen2.5-7B-Instruct/Q4_K_M
 Llama-3.2-3B-Instruct/Q5_K_M
 ```
