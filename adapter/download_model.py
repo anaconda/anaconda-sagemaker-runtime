@@ -8,40 +8,70 @@ Usage: python3 download_model.py <path_file>
 """
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
-# ── required env vars ─────────────────────────────────────────────────────────
 MODEL_ID  = os.environ["ANACONDA_MODEL_ID"]
 MODEL_DIR = os.environ.get("ANACONDA_MODEL_DIR", "/tmp/anaconda_models")
 
-# ── redirect anaconda-ai model storage to our container-local directory ───────
-# Must be set before anaconda_ai is imported — AnacondaAIConfig is constructed
-# at first use. Double underscore is pydantic-settings' nested field delimiter.
 os.environ["ANACONDA_AI_BACKENDS__AI_CATALYST__MODELS_PATH"] = MODEL_DIR
+
+_MILESTONES = (25, 50, 75, 100)
+
+
+def _log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _watch_progress(path: Path, total_bytes: int, done: threading.Event) -> None:
+    reported = set()
+    while not done.is_set():
+        try:
+            current = path.stat().st_size if path.exists() else 0
+        except OSError:
+            current = 0
+        pct = int(current * 100 / total_bytes) if total_bytes > 0 else 0
+        for milestone in _MILESTONES:
+            if pct >= milestone and milestone not in reported:
+                reported.add(milestone)
+                _log(f"[download] {milestone}% ({current / 1e9:.2f} / {total_bytes / 1e9:.2f} GB)")
+        done.wait(timeout=5)
 
 
 def main(path_file: str) -> None:
     from anaconda_ai import AnacondaAIClient
 
+    _log(f"[download] Resolving model: {MODEL_ID}")
     client = AnacondaAIClient(backend="ai-catalyst")
-
     quant = client.models._find_quantization(MODEL_ID)
 
-    print(
-        f"[download] {quant.identifier} ({quant.size_bytes / 1e9:.2f} GB)",
-        file=sys.stderr,
-    )
+    size_gb = quant.size_bytes / 1e9
+    _log(f"[download] Found {quant.identifier} ({size_gb:.2f} GB)")
 
-    # download() is idempotent — skips if local_path exists and size matches.
-    # Raises ModelNotAvailableError (with policy details) if blocked.
-    # Raises RuntimeError if not published.
-    client.models.download(quant, show_progress=False)
+    if quant.is_downloaded:
+        _log(f"[download] Already cached at {quant.local_path}")
+    else:
+        _log(f"[download] Downloading to {quant.local_path} ...")
 
-    # Write path to the temp file — entrypoint.sh reads it via cat.
-    # Using a file rather than stdout avoids any risk of rich/logging
-    # contaminating the captured value.
+        done = threading.Event()
+        watcher = threading.Thread(
+            target=_watch_progress,
+            args=(quant.local_path, quant.size_bytes, done),
+            daemon=True,
+        )
+        watcher.start()
+
+        try:
+            client.models.download(quant, show_progress=False)
+        finally:
+            done.set()
+            watcher.join(timeout=2)
+
+        _log(f"[download] Download complete ({size_gb:.2f} GB)")
+
     Path(path_file).write_text(str(quant.local_path))
-    print(f"[download] Written to: {quant.local_path}", file=sys.stderr)
+    _log(f"[download] Model ready at: {quant.local_path}")
 
 
 if __name__ == "__main__":

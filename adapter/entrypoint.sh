@@ -42,7 +42,7 @@ ADAPTER_PID=$!
 # ── 2. Resolve model path ─────────────────────────────────────────────────────
 # Mode A: Check for a GGUF preloaded by SageMaker's ModelDataSource into
 #         /opt/ml/model/.  This is the fast path — no download needed.
-PRELOADED_GGUF=$(find /opt/ml/model -name "*.gguf" -type f 2>/dev/null | head -1)
+PRELOADED_GGUF=$(find /opt/ml/model -name "*.gguf" -type f 2>/dev/null | head -1 || true)
 
 if [ -n "${PRELOADED_GGUF}" ]; then
     echo "[entrypoint] Found preloaded model at: ${PRELOADED_GGUF}"
