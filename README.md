@@ -58,7 +58,7 @@ Runtime
 ## Repository Structure
 
 ```text
-runtime/
+anaconda-sagemaker-runtime/
 ├── Dockerfile            # Based on ghcr.io/ggml-org/llama.cpp:server-cuda-b{N}
 ├── requirements.txt      # Python deps for the FastAPI adapter
 └── adapter/
@@ -81,8 +81,8 @@ runtime/
 ### 1. Clone
 
 ```bash
-git clone https://github.com/<your-org>/anaconda-runtime
-cd anaconda-runtime
+git clone https://github.com/<your-org>/anaconda-sagemaker-runtime
+cd anaconda-sagemaker-runtime
 ```
 
 ### 2. Build
@@ -399,7 +399,7 @@ reproducibility. To update:
    docker run --rm --gpus all ghcr.io/ggml-org/llama.cpp:server-cuda-b{N} \
      --version 2>&1 | grep "build"
    ```
-3. Update the `FROM` line in `runtime/Dockerfile`
+3. Update the `FROM` line in `Dockerfile`
 4. Rebuild and retest before pushing
 
 ## License
