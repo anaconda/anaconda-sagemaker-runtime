@@ -214,6 +214,11 @@ Simpler setup but slower cold start.
 enough for the model to download before SageMaker's health check times out.
 `3600` (1 hour) is recommended for all but the smallest models.
 
+> **Fast failure:** If the model is blocked by organization policy, requires
+> license acceptance, or does not exist in the catalog, the container will exit
+> immediately and SageMaker will mark the endpoint as **Failed** within seconds.
+> Check CloudWatch Logs for the specific reason.
+
 ```bash
 IMAGE_URI=${AWS_ACCOUNT}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}:latest
 ROLE_ARN=arn:aws:iam::${AWS_ACCOUNT}:role/SageMakerExecution

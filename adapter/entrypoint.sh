@@ -52,12 +52,18 @@ else
     echo "[entrypoint] No preloaded model found — downloading from catalog"
     echo "[entrypoint] Downloading model: ${ANACONDA_MODEL_ID:?ANACONDA_MODEL_ID is required}"
 
-    python3 /opt/adapter/download_model.py "${GGUF_PATH_FILE}" || {
-        echo "[entrypoint] Model download failed — adapter will keep returning 503" >&2
+    DL_EXIT=0
+    python3 /opt/adapter/download_model.py "${GGUF_PATH_FILE}" || DL_EXIT=$?
+    if [ ${DL_EXIT} -ne 0 ]; then
+        case ${DL_EXIT} in
+            2) echo "[entrypoint] Model blocked or unavailable — check organization policy" >&2 ;;
+            3) echo "[entrypoint] Model not found in catalog — verify ANACONDA_MODEL_ID" >&2 ;;
+            *) echo "[entrypoint] Model download failed (exit ${DL_EXIT})" >&2 ;;
+        esac
         rm -f "${GGUF_PATH_FILE}"
         wait "${ADAPTER_PID}"
         exit 1
-    }
+    fi
 
     GGUF_PATH=$(cat "${GGUF_PATH_FILE}")
     rm -f "${GGUF_PATH_FILE}"

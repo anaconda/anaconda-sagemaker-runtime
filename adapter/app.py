@@ -24,6 +24,7 @@ LLAMA_BASE     = f"http://{LLAMA_HOST}:{LLAMA_PORT}"
 LLAMA_PARALLEL = int(os.environ.get("LLAMA_ARG_PARALLEL",        "4"))
 TIMEOUT_S      = int(os.environ.get("INFERENCE_TIMEOUT_SECONDS", "300"))
 READY_FLAG     = Path("/tmp/llama_ready")
+ERROR_FILE     = Path("/tmp/model_error.json")
 LOG_BODY       = os.environ.get("LOG_REQUEST_BODY", "0").lower() in {
     "1", "true", "yes", "on",
 }
@@ -64,9 +65,13 @@ async def ping(request: Request) -> Response:
     Returns 503 while the model is downloading or llama-server is starting.
     Returns 200 once the ready flag exists AND llama-server /health is 200.
 
-    SageMaker retries this continuously up to ContainerStartupHealthCheckTimeoutInSeconds.
-    Set that value to 3600 in your EndpointConfig to allow time for large model downloads.
+    If the model failed to load (blocked, not found, etc.), returns 503 with
+    a JSON body explaining why — visible in CloudWatch via SageMaker logs.
     """
+    if ERROR_FILE.exists():
+        return JSONResponse(
+            json.loads(ERROR_FILE.read_text()), status_code=503,
+        )
     if not READY_FLAG.exists():
         return Response(status_code=503)
     try:
@@ -94,6 +99,11 @@ async def invocations(request: Request) -> Response:
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON body")
+
+    if ERROR_FILE.exists():
+        return JSONResponse(
+            json.loads(ERROR_FILE.read_text()), status_code=503,
+        )
 
     if LOG_BODY:
         print(
