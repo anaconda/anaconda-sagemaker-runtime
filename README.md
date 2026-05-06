@@ -90,7 +90,7 @@ cd anaconda-sagemaker-runtime
 ```bash
 docker build \
   -t anaconda-sagemaker-runtime:latest \
-  -f runtime/Dockerfile \
+  -f Dockerfile \
   .
 ```
 
